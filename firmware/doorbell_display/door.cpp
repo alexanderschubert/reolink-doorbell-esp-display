@@ -200,7 +200,7 @@ static int poll_motion() {
   return -1;
 }
 
-// JPEGDEC (bitbank2) ist für den ESP32-S3 optimiert und deutlich schneller als der Dekoder im ROM (438 ms statt ~60 ms für 640x480).
+// JPEGDEC (bitbank2) ist für den ESP32-S3 optimiert. Gemessen für 640x480 zusammen mit der höheren Task-Priorität: 170 bis 215 ms (vorher 438 ms).
 static JPEGDEC jd;
 static uint16_t *dOut = nullptr;
 static int dW = 0, dH = 0;
