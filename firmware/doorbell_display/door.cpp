@@ -53,10 +53,9 @@ static void set_status(const char *fmt, ...) {
 const char *door_status() { return status; }
 time_t door_last_motion() { return lastMotionT; }
 
-void door_last_text(char *out, size_t n) {
+bool door_last_parts(char *at, size_t nAt, char *ago, size_t nAgo) {
   const time_t m = lastMotionT;
-  if (!m) { snprintf(out, n, "noch keine Bewegung erkannt"); return; }
-  if (!net_time_ok()) { snprintf(out, n, "Uhrzeit wird geholt …"); return; }
+  if (!m || !net_time_ok()) return false;
   const time_t now = time(nullptr);
   struct tm a, b;
   localtime_r(&m, &a);
@@ -66,12 +65,18 @@ void door_last_text(char *out, size_t n) {
   else if ((b.tm_yday - a.tm_yday == 1 && a.tm_year == b.tm_year) || (b.tm_yday == 0 && a.tm_mon == 11 && a.tm_mday == 31 && b.tm_year - a.tm_year == 1)) snprintf(when, sizeof when, "gestern");
   else snprintf(when, sizeof when, "%d.%d.", a.tm_mday, a.tm_mon + 1);
   const long d = (long)(now - m);
-  char ago[24];
-  if (d < 60) snprintf(ago, sizeof ago, "vor %ld s", d < 0 ? 0 : d);
-  else if (d < 3600) snprintf(ago, sizeof ago, "vor %ld min", d / 60);
-  else if (d < 86400) snprintf(ago, sizeof ago, "vor %ld h", d / 3600);
-  else snprintf(ago, sizeof ago, "vor %ld Tagen", d / 86400);
-  snprintf(out, n, "%s %02d:%02d Uhr (%s)", when, a.tm_hour, a.tm_min, ago);
+  if (d < 60) snprintf(ago, nAgo, "vor %ld s", d < 0 ? 0 : d);
+  else if (d < 3600) snprintf(ago, nAgo, "vor %ld min", d / 60);
+  else if (d < 86400) snprintf(ago, nAgo, "vor %ld h", d / 3600);
+  else snprintf(ago, nAgo, "vor %ld Tagen", d / 86400);
+  snprintf(at, nAt, "%s %02d:%02d Uhr", when, a.tm_hour, a.tm_min);
+  return true;
+}
+
+void door_last_text(char *out, size_t n) {
+  char at[40], ago[24];
+  if (door_last_parts(at, sizeof at, ago, sizeof ago)) snprintf(out, n, "%s (%s)", at, ago);
+  else snprintf(out, n, lastMotionT ? "Uhrzeit wird geholt …" : "noch keine Bewegung erkannt");
 }
 bool door_wanted() { return want; }
 int door_remaining() { const int32_t r = (int32_t)(endAt - millis()); return want && r > 0 ? (r + 999) / 1000 : 0; }

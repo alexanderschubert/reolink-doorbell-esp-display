@@ -14,6 +14,7 @@ bool door_frame(const uint16_t **px, int *w, int *h);
 void door_dismiss();                        // Berührung: Anzeige beenden, bis die Bewegung einmal aufgehört hat
 void door_test();                           // Anzeige zum Ausprobieren starten
 void door_last_text(char *out, size_t n);       // "heute 14:32 Uhr (vor 5 min)" oder "noch keine Bewegung"
+bool door_last_parts(char *at, size_t nAt, char *ago, size_t nAgo);   // getrennt: "heute 14:32 Uhr" und "vor 5 min"; false: noch nichts bekannt
 time_t door_last_motion();                 // Zeitpunkt der letzten erkannten Bewegung (0: noch keine seit dem Start)
 const char *door_status();
 const char *door_raw();                     // letzte Antwort der Bewegungsabfrage (Fehlersuche, nur /api/door)

@@ -22,7 +22,7 @@ static lv_obj_t *page[2];
 static lv_obj_t *navIcon[2], *navText[2];
 
 // Startseite: Uhr, darunter je eine Karte für Schloss und Türspion mit Gerätebild
-static lv_obj_t *clockL, *dateL, *cardN, *cardD, *doorIcon, *doorL, *nukiIcon, *nukiState, *nukiNote;
+static lv_obj_t *clockL, *dateL, *cardN, *cardD, *doorIcon, *doorL, *doorAgo, *nukiIcon, *nukiState, *nukiNote;
 static lv_obj_t *btnLock, *btnUnlock, *modal, *modalTitle;
 
 static uint8_t *devBuf[DEV_SLOTS] = {nullptr, nullptr};
@@ -37,7 +37,7 @@ static void show_page(int i) {
   for (int p = 0; p < 2; p++) {
     if (p == i) lv_obj_clear_flag(page[p], LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(page[p], LV_OBJ_FLAG_HIDDEN);
-    const uint32_t c = p == i ? C_ACC : C_DM;
+    const uint32_t c = p == i ? C_ACC : C_MU;
     lv_obj_set_style_text_color(navIcon[p], lv_color_hex(c), 0);
     lv_obj_set_style_text_color(navText[p], lv_color_hex(c), 0);
   }
@@ -108,6 +108,7 @@ static void build_start(lv_obj_t *p) {
   cardD = dev_card(p, 410, 1, IC_BELL);
   doorIcon = ui_icon(cardD, fi28, C_DM, IC_BELL, 174, 16);
   doorL = card_text(cardD, f20, C_TEXT, 52, 150);
+  doorAgo = card_text(cardD, f14, C_DM, 106, 38);
   ui_button_i(cardD, 174, 212, 182, 52, IC_VIDEO, "Live-Bild", C_ACC, show_cb, nullptr);
   dev_apply();
 
@@ -287,7 +288,7 @@ void ui_tick() {
 }
 
 static void refresh_start() {
-  char b[96];
+  char b[96], ago[24] = "";
   const char *st = door_status();
   const bool ok = cfg.door && !strcmp(st, "verbunden");
   lv_obj_set_style_text_color(doorIcon, lv_color_hex(ok ? C_OK : C_DM), 0);
@@ -297,11 +298,12 @@ static void refresh_start() {
   else if (!ok) { snprintf(b, sizeof b, "Türspion: %s", st); lv_label_set_text(doorL, b); }
   else if (!door_last_motion()) lv_label_set_text(doorL, "Noch keine Bewegung erkannt");
   else {
-    char lt[64];
-    door_last_text(lt, sizeof lt);
-    snprintf(b, sizeof b, "Bewegung %s", lt);
+    char at[40];                              // feste Zeilen, damit die Uhrzeit nicht mittendrin umbricht
+    if (door_last_parts(at, sizeof at, ago, sizeof ago)) snprintf(b, sizeof b, "Bewegung\n%s", at);
+    else snprintf(b, sizeof b, "Uhrzeit wird geholt …");
     lv_label_set_text(doorL, b);
   }
+  lv_label_set_text(doorAgo, ago);
 }
 
 static void refresh_nuki() {
@@ -314,6 +316,12 @@ static void refresh_nuki() {
   lv_obj_set_x(cardD, on ? 410 : 215);
   if (ctl) { lv_obj_clear_flag(btnLock, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(btnUnlock, LV_OBJ_FLAG_HIDDEN); }
   else { lv_obj_add_flag(btnLock, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(btnUnlock, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(modal, LV_OBJ_FLAG_HIDDEN); }
+  const lv_coord_t dy = ctl ? 0 : 70;          // ohne Tasten stehen Symbol, Zustand und Batterie mittig in der Karte
+  if (lv_obj_get_style_y(nukiIcon, LV_PART_MAIN) != 16 + dy) {
+    lv_obj_set_y(nukiIcon, 16 + dy);
+    lv_obj_set_y(nukiState, 52 + dy);
+    lv_obj_set_y(nukiNote, 106 + dy);
+  }
   if (!lv_obj_has_flag(modal, LV_OBJ_FLAG_HIDDEN) && millis() - modalSince > 15000) lv_obj_add_flag(modal, LV_OBJ_FLAG_HIDDEN);   // Rückfrage nach 15 s von selbst weg
   if (!on) return;
   lv_obj_set_style_text_color(nukiState, lv_color_hex(C_TEXT), 0);
