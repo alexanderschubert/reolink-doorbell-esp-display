@@ -51,3 +51,7 @@ cd firmware
 ## Lizenz
 
 MIT, siehe [LICENSE](LICENSE). Schriften: Lato (SIL OFL 1.1), Symbole: Font Awesome Free (CC BY 4.0), siehe `firmware/licenses/`.
+
+## Entwicklung
+
+Branches, CI und Aufspielen: [docs/ENTWICKLUNG.md](docs/ENTWICKLUNG.md).
