@@ -8,7 +8,8 @@ Ein Touch-Display, das bei Bewegung vor der Haustür das **Live-Bild deines Reol
 - **Dauer einstellbar:** Das Bild bleibt für die eingestellte Zeit ab der letzten erkannten Bewegung (3 bis 300 s), höchstens fünf Minuten am Stück.
 - **Berührung schließt das Bild.** Es erscheint erst wieder, wenn die Bewegung einmal aufgehört hat.
 - **Danach wie vorher:** Das Bild liegt über Bildschirmschoner und Nachtmodus. Danach ist wieder alles wie vorher, und war die Beleuchtung nachts aus, geht sie wieder aus.
-- **Nuki-Schloss auf der Startseite** (Smart Lock 3.0 Pro, über die Nuki-Web-API): Zustand, Tür und Batterie. Optional (eigener Schalter, standardmäßig aus) lässt sich das Schloss am Display zu- und aufschließen; Aufschließen nur mit Gedrückthalten zum Bestätigen. API-Token auf der Webseite des Displays eintragen; zum Bedienen braucht er das Recht zum Ausführen von Aktionen. Anzeige und Bedienung lassen sich getrennt ein- und ausschalten, ebenso das Live-Bild des Türspions.
+- **Nuki-Schloss auf der Startseite** (Smart Lock 3.0 Pro, über die Nuki-Web-API): Zustand und Batterie. Optional (eigener Schalter, standardmäßig aus) lässt sich das Schloss am Display zu- und aufschließen; Aufschließen nur mit Gedrückthalten zum Bestätigen. API-Token auf der Webseite des Displays eintragen; zum Bedienen braucht er das Recht zum Ausführen von Aktionen. Anzeige und Bedienung lassen sich getrennt ein- und ausschalten, ebenso das Live-Bild des Türspions.
+- **Gerätebilder auf der Startseite:** Je ein Bild für Schloss und Türklingel, hochzuladen über die Webseite des Displays (PNG mit durchsichtigem Hintergrund). Ohne Bild steht dort ein Symbol.
 - **Uhr, Bildschirmschoner (Uhr oder Bilderschau), Nachtmodus**, dunkel/hell, Hintergrundbilder.
 - **Einrichtung im Browser**, keine Zugangsdaten im Quelltext.
 
@@ -33,7 +34,7 @@ Wer Frigate, go2rtc oder Home Assistant hat, kann dort eine eigene JPEG-Adresse 
 
 ## Selbst bauen
 
-Siehe `firmware/build.sh`. Es braucht `arduino-cli`, den ESP32-Kern 3.0.7, LVGL 8.4 und die Bibliotheken aus Waveshares Demo-ZIP (`files.waveshare.com/wiki/ESP32-S3-Touch-LCD-5/ESP32-S3-Touch-LCD-5-Demo.zip`); `WAVESHARE_DEMO` zeigt auf den entpackten Ordner `.../ESP32-S3-Touch-LCD-5-Demo/Arduino`.
+Siehe `firmware/build.sh`. Es braucht `arduino-cli`, den ESP32-Kern 3.0.7, LVGL 8.4, die Bibliothek JPEGDEC (`arduino-cli lib install JPEGDEC`) und die Bibliotheken aus Waveshares Demo-ZIP (`files.waveshare.com/wiki/ESP32-S3-Touch-LCD-5/ESP32-S3-Touch-LCD-5-Demo.zip`); `WAVESHARE_DEMO` zeigt auf den entpackten Ordner `.../ESP32-S3-Touch-LCD-5-Demo/Arduino`.
 
 ```bash
 cd firmware
@@ -45,7 +46,7 @@ cd firmware
 ## Technik
 
 - Bewegung: HTTP(S)-API des Türspions, `GetEvents` (ältere Firmware: `GetMdState`).
-- Bild: `Snap` (Substream) in schneller Folge, dekodiert mit dem JPEG-Dekoder im ROM des ESP32-S3 in den PSRAM (nur Baseline-JPEG), Anzeige per LVGL auf einer eigenen Ebene.
+- Bild: `Snap` (Substream) in schneller Folge, dekodiert mit dem JPEG-Dekoder JPEGDEC (für den ESP32-S3 optimiert) in den PSRAM (nur Baseline-JPEG), Anzeige per LVGL auf einer eigenen Ebene.
 - Netzwerk und Dekodieren laufen in einem eigenen Task auf Kern 1, das Zeichnen auf Kern 0.
 
 ## Lizenz

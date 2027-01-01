@@ -83,6 +83,18 @@ bool img_read(int slot, uint8_t *buf) {
   return n == IMG_BYTES;
 }
 
+static String dev_path(int dev) { return String("/dev") + dev + ".bin"; }
+
+bool dev_read(int dev, uint8_t *buf) {
+  if (!mounted || dev < 0 || dev >= DEV_SLOTS) return false;
+  File f = FFat.open(dev_path(dev), "r");
+  if (!f) return false;
+  const bool ok = f.size() == DEV_BYTES && (!buf || f.read(buf, DEV_BYTES) == DEV_BYTES);
+  f.close();
+  return ok;
+}
+bool dev_has(int dev) { return dev_read(dev, nullptr); }
+
 static const char PAGE[] PROGMEM = R"HTML(<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Türspion-Display · Bilder</title>
 <style>
@@ -104,6 +116,7 @@ input[type=password]{background:#0b1226;color:#eef0f4;border:1px solid #ffffff44
 <h1>Türspion-Display</h1><p><a href="/setup" style="color:#6cb8ff">Verbindung ändern (WLAN, Türspion, Nuki)</a></p>
 <p>Bis zu acht Bilder. Sie werden auf 800 × 480 zugeschnitten und im Display gespeichert. Welches Bild der Hintergrund ist und ob der Bildschirmschoner sie zeigt, stellst du am Display unter Einstellungen ein.</p>
 <h2>Einstellungen</h2><div id="s" class="c"></div>
+<h2>Gerätebilder</h2><p>Bilder deiner Geräte für die Startseite, am besten PNG mit durchsichtigem Hintergrund.</p><div class="g" id="dg"></div>
 <h2>Bilder</h2><label class="up">Bilder auswählen<input id="f" type="file" accept="image/*" multiple hidden></label>
 <div id="st"></div><div class="g" id="g"></div>
 <script>
@@ -128,7 +141,18 @@ async function prefs(){const p=await (await fetch('/api/prefs')).json(),s=$('#s'
  $('#ntb').onclick=async()=>{const v=$('#nt').value.trim();if(v){await save({ntoken:v});prefs()}};
  $('#dt').onclick=()=>save({doorTest:1});
  s.querySelectorAll('[data-k]').forEach(e=>e.onchange=()=>{const k=e.dataset.k;save({[k]:e.type=='checkbox'?(e.checked?1:0):e.type=='time'?mm(e.value):e.value})})}
-async function list(){prefs();const r=await (await fetch('/api/list')).json();const g=$('#g');g.innerHTML='';
+async function devconv(file){const W2=150,H2=240,bm=await createImageBitmap(file),cv=document.createElement('canvas');cv.width=W2;cv.height=H2;const x=cv.getContext('2d');
+ const s=Math.min(W2/bm.width,H2/bm.height),w=bm.width*s,h=bm.height*s;x.imageSmoothingQuality='high';x.drawImage(bm,(W2-w)/2,(H2-h)/2,w,h);
+ const d=x.getImageData(0,0,W2,H2).data,o=new Uint8Array(W2*H2*3);
+ for(let p=0,q=0;p<W2*H2;p++,q+=4){const v=((d[q]&0xF8)<<8)|((d[q+1]&0xFC)<<3)|(d[q+2]>>3);o[p*3]=v&255;o[p*3+1]=v>>8;o[p*3+2]=d[q+3]}
+ return o}
+function devs(have){const g=$('#dg');g.innerHTML='';['Schloss','Türklingel'].forEach((n,i)=>{const c=document.createElement('div');c.className='c';
+ c.innerHTML='<div class="b"><span>'+n+(have[i]?' (gespeichert)':'')+'</span></div><div class="b"><label class="up">Bild wählen<input type="file" accept="image/*" hidden></label>'+(have[i]?'<button class="d">Löschen</button>':'')+'</div>';
+ g.appendChild(c);
+ c.querySelector('input').onchange=async e=>{const f=e.target.files[0];if(!f)return;st('Lade '+f.name+' hoch …');const fd=new FormData();fd.append('img',new Blob([await devconv(f)]),'dev.bin');
+  const r=await fetch('/upload?dev='+i,{method:'POST',body:fd});await list();if(!r.ok)st('Fehler beim Speichern von '+f.name)};
+ if(have[i])c.querySelector('button').onclick=async()=>{await fetch('/delete?dev='+i,{method:'POST'});list()}})}
+async function list(){prefs();const r=await (await fetch('/api/list')).json();devs(r.dev);const g=$('#g');g.innerHTML='';
  r.slots.forEach((has,i)=>{const c=document.createElement('div');c.className='c';
   c.innerHTML='<canvas width="400" height="240"></canvas><div class="b"><span>Bild '+(i+1)+'</span>'+(has?'<button class="d">Löschen</button>':'<span>frei</span>')+'</div>';
   g.appendChild(c);
@@ -206,13 +230,15 @@ static void handle_list() {
   if (!authed()) return;
   String j = "{\"slots\":[";
   for (int i = 0; i < IMG_SLOTS; i++) j += String(i ? "," : "") + (img_has(i) ? "true" : "false");
+  j += "],\"dev\":[";
+  for (int i = 0; i < DEV_SLOTS; i++) j += String(i ? "," : "") + (dev_has(i) ? "true" : "false");
   j += String("],\"free\":") + (unsigned)(mounted ? FFat.freeBytes() : 0) + "}";
   server.send(200, "application/json", j);
 }
 
 static void handle_door() {
   if (!authed()) return;
-  server.send(200, "text/plain; charset=utf-8", String(door_status()) + "\n" + door_stats() + "\n");
+  server.send(200, "text/plain; charset=utf-8", String(door_status()) + "\n" + door_stats() + "\nAntwort: " + door_raw() + "\n");
 }
 
 static void handle_prefs() {
@@ -265,8 +291,10 @@ static void handle_img() {
 
 static void handle_delete() {
   if (!authed()) return;
-  const int slot = server.arg("slot").toInt();
-  if (mounted && slot >= 0 && slot < IMG_SLOTS) { FFat.remove(path_of(slot)); imgNeedRestart = true; }
+  const int slot = server.arg("slot").toInt(), dev = server.arg("dev").toInt();
+  if (server.hasArg("dev")) {
+    if (mounted && dev >= 0 && dev < DEV_SLOTS) { FFat.remove(dev_path(dev)); imgNeedRestart = true; }
+  } else if (mounted && slot >= 0 && slot < IMG_SLOTS) { FFat.remove(path_of(slot)); imgNeedRestart = true; }
   imgRevision++;
   server.send(200, "text/plain", "ok");
 }
@@ -283,21 +311,24 @@ static void handle_upload_data() {
     if (upBuf && upLen + u.currentSize <= IMG_BYTES) { memcpy(upBuf + upLen, u.buf, u.currentSize); upLen += u.currentSize; }
     else upLen = IMG_BYTES + 1;
   } else if (u.status == UPLOAD_FILE_END) {
-    const int slot = server.arg("slot").toInt();
-    if (mounted && upBuf && upLen == IMG_BYTES && slot >= 0 && slot < IMG_SLOTS) {
-      File f = FFat.open(path_of(slot), "w");
+    const bool isDev = server.hasArg("dev");
+    const int slot = server.arg(isDev ? "dev" : "slot").toInt();
+    const size_t need = isDev ? DEV_BYTES : IMG_BYTES;
+    const String path = isDev ? dev_path(slot) : path_of(slot);
+    if (mounted && upBuf && upLen == need && slot >= 0 && slot < (isDev ? DEV_SLOTS : IMG_SLOTS)) {
+      File f = FFat.open(path, "w");
       if (f) {
         // In kleinen Stücken: jeder Schreibvorgang sperrt kurz den Speicherzugriff, den die Bildübertragung braucht
         size_t done = 0;
-        while (done < IMG_BYTES) {
-          const size_t n = min((size_t)4096, IMG_BYTES - done);
+        while (done < need) {
+          const size_t n = min((size_t)4096, need - done);
           if (f.write(upBuf + done, n) != n) break;
           done += n;
           delay(1);
         }
-        upOk = done == IMG_BYTES;
+        upOk = done == need;
         f.close();
-        if (!upOk) FFat.remove(path_of(slot));
+        if (!upOk) FFat.remove(path);
         imgNeedRestart = true;
       }
     }

@@ -7,7 +7,6 @@ struct NukiInfo {
   bool valid;            // mindestens eine Antwort erhalten
   char name[40];
   int state;             // Nuki-Zustand: 1 zu, 3 entriegelt, 5 Falle offen, 254 blockiert ...
-  int door;              // Türsensor: 2 zu, 3 offen, sonst unbekannt oder nicht vorhanden
   int battery;           // Prozent, -1 unbekannt
   bool critical;         // Batterie kritisch
   uint32_t at;           // millis der letzten Antwort

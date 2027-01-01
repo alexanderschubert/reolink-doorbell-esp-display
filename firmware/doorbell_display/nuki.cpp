@@ -115,8 +115,6 @@ static bool query(uint8_t *buf) {
   strlcpy(n.name, json_val(b, "name").c_str(), sizeof n.name);
   strlcpy(n.id, json_val(b, "smartlockId").c_str(), sizeof n.id);
   n.state = json_val(st, "state").toInt();
-  const String d = json_val(st, "doorState");
-  n.door = d.length() ? d.toInt() : 255;
   const String bc = json_val(st, "batteryCharge");
   n.battery = bc.length() ? bc.toInt() : -1;
   n.critical = json_val(st, "batteryCritical") == "true";

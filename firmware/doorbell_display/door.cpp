@@ -5,7 +5,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
-#include <rom/tjpgd.h>
+#include <JPEGDEC.h>
 
 #include "cfg.h"
 #include "httputil.h"
@@ -14,14 +14,21 @@
 
 // Bewegung: Abfrage des Türspions per HTTP (GetEvents, ältere Firmware: GetMdState), einmal pro Sekunde.
 // Bild: Snap des Türspions (Substream) oder eine eigene JPEG-Adresse; dekodiert mit dem JPEG-Dekoder im ROM des ESP32-S3.
-static const size_t JPG_MAX = 512 * 1024;
-static const int POOL = 8192;
+static const size_t JPG_MAX = 320 * 1024;
 static const uint32_t CAP_MS = 300000;      // so lange höchstens am Stück, auch bei Dauerbewegung
 static const uint32_t NOFRAME_MS = 8000;    // kommt bis dahin kein Bild, wird abgebrochen
 
-static uint8_t *jpg = nullptr;
-static uint16_t *buf[2] = {nullptr, nullptr};
-static void *pool = nullptr;
+// Bildkette: Der Abruf-Task holt das nächste JPEG (jpg[fi]), während der Dekodier-Task das vorige dekodiert. So überlappen sich
+// Netzwerk und Rechnen, und die Bildrate hängt vom langsameren der beiden ab, nicht von der Summe.
+// Dekodiert wird in einen von bis zu drei Puffern, der weder gerade gezeigt (pubIdx) noch zuletzt gezeigt (prevIdx) wurde,
+// damit der Zeichentask nie in ein Bild liest, das gerade überschrieben wird.
+static uint8_t *jpg[2] = {nullptr, nullptr};
+static int jpgLen[2] = {0, 0};
+static volatile int job = -1;               // Index des JPEGs, das der Dekodier-Task als Nächstes nimmt
+static volatile bool decBusy = false;       // true von der Übergabe bis das Bild fertig ist
+static int prevIdx = -1;
+static int nbuf = 0;                        // Anzahl Bildpuffer (2 oder 3)
+static uint16_t *buf[3] = {nullptr, nullptr, nullptr};
 static volatile int pubIdx = -1, pubW = 0, pubH = 0;
 static volatile uint32_t seq = 0;
 static volatile bool want = false;
@@ -29,11 +36,11 @@ static volatile bool dismissReq = false, testReq = false;
 static volatile uint32_t endAt = 0;         // millis, an dem die Anzeige endet
 static char status[96] = "aus";
 static char rawText[150] = "";
-static char outText[260];
 static volatile time_t lastMotionT = 0;
 static WiFiClient plain;
 static WiFiClientSecure secure;              // der Türspion hat ein selbst signiertes Zertifikat: nicht geprüft (Heimnetz)
 static HTTPClient http;
+static bool lastFresh = false;               // der letzte Abruf brauchte eine neue Verbindung
 
 static void set_status(const char *fmt, ...) {
   va_list a;
@@ -98,10 +105,12 @@ static String base() {
 static String token;                         // Anmeldemarke des Türspions (Login); leer: noch nicht angemeldet
 
 // Antwort des Türspions holen. post: JSON-Körper (POST) oder nullptr (GET). Rückgabe: Länge oder -1.
-static int fetch(const String &url, uint8_t *dst, size_t cap, const char *post = nullptr) {
+static int fetch(const String &url, uint8_t *dst, size_t cap, const char *post = nullptr, volatile uint32_t *ttfb = nullptr) {
+  const uint32_t t0 = millis();
   const bool tls = url.startsWith("https");
   if (tls) secure.setInsecure();
   WiFiClient &cl = tls ? (WiFiClient &)secure : plain;
+  lastFresh = !cl.connected();
   http.setReuse(true);
   http.setConnectTimeout(4000);
   http.setTimeout(4000);
@@ -109,6 +118,7 @@ static int fetch(const String &url, uint8_t *dst, size_t cap, const char *post =
   int code;
   if (post) { http.addHeader("Content-Type", "application/json"); code = http.POST((uint8_t *)post, strlen(post)); }
   else code = http.GET();
+  if (ttfb) *ttfb = millis() - t0;            // bis die Antwort-Köpfe da sind: Wartezeit auf die Kamera
   if (code != 200) { set_status("Türspion antwortet mit %d", code); http.end(); cl.stop(); return -1; }
   BufStream bs(dst, cap);
   http.writeToStream(&bs);
@@ -192,92 +202,127 @@ static int poll_motion() {
   return -1;
 }
 
-struct Ctx { const uint8_t *p; size_t n, pos; uint16_t *out; int ow; };
+// JPEGDEC (bitbank2) ist für den ESP32-S3 optimiert und deutlich schneller als der Dekoder im ROM (438 ms statt ~60 ms für 640x480).
+static JPEGDEC jd;
+static uint16_t *dOut = nullptr;
+static int dW = 0, dH = 0;
 
-static UINT in_cb(JDEC *jd, BYTE *b, UINT n) {
-  Ctx *c = (Ctx *)jd->device;
-  const size_t r = min((size_t)n, c->n - c->pos);
-  if (b) memcpy(b, c->p + c->pos, r);
-  c->pos += r;
-  return r;
-}
-
-static UINT out_cb(JDEC *jd, void *bitmap, JRECT *rc) {
-  Ctx *c = (Ctx *)jd->device;
-  const uint8_t *s = (const uint8_t *)bitmap;
-  for (int y = rc->top; y <= rc->bottom; y++) {
-    uint16_t *d = c->out + (size_t)y * c->ow + rc->left;
-    for (int x = rc->left; x <= rc->right; x++, s += 3, d++) *d = ((s[0] & 0xF8) << 8) | ((s[1] & 0xFC) << 3) | (s[2] >> 3);
-  }
+static int draw_cb(JPEGDRAW *p) {
+  const int w = min(p->iWidth, dW - p->x), h = min(p->iHeight, dH - p->y);
+  for (int y = 0; y < h; y++) memcpy(dOut + (size_t)(p->y + y) * dW + p->x, p->pPixels + (size_t)y * p->iWidth, (size_t)w * 2);
   return 1;
 }
 
-static bool decode(size_t n, uint16_t *out, int *w, int *h) {
-  Ctx c = {jpg, n, 0, out, 0};
-  JDEC jd;
-  if (jd_prepare(&jd, in_cb, pool, POOL, &c) != JDR_OK) { set_status("Bild ist kein lesbares JPEG"); return false; }
+static bool decode(const uint8_t *data, size_t n, uint16_t *out, int *w, int *h) {
+  if (!jd.openRAM((uint8_t *)data, (int)n, draw_cb)) { set_status("Bild ist kein lesbares JPEG"); return false; }
+  const int iw = jd.getWidth(), ih = jd.getHeight();
   int sc = 0;
-  while (sc < 3 && ((int)(jd.width >> sc) > SCREEN_W || (int)(jd.height >> sc) > SCREEN_H)) sc++;
-  c.ow = jd.width >> sc;
-  *w = c.ow;
-  *h = jd.height >> sc;
-  if (*w > SCREEN_W || *h > SCREEN_H) { set_status("Bild zu groß (%ux%u)", (unsigned)jd.width, (unsigned)jd.height); return false; }
-  if (jd_decomp(&jd, out_cb, sc) != JDR_OK) { set_status("JPEG nicht dekodierbar"); return false; }
+  while (sc < 3 && ((iw >> sc) > SCREEN_W || (ih >> sc) > SCREEN_H)) sc++;
+  *w = iw >> sc;
+  *h = ih >> sc;
+  if (*w > SCREEN_W || *h > SCREEN_H || *w <= 0 || *h <= 0) { jd.close(); set_status("Bild zu groß (%dx%d)", iw, ih); return false; }
+  jd.setPixelType(RGB565_LITTLE_ENDIAN);
+  dOut = out; dW = *w; dH = *h;
+  const int opt = sc == 0 ? 0 : sc == 1 ? JPEG_SCALE_HALF : sc == 2 ? JPEG_SCALE_QUARTER : JPEG_SCALE_EIGHTH;
+  const int ok = jd.decode(0, 0, opt);
+  jd.close();
+  if (!ok) { set_status("JPEG nicht dekodierbar (Fehler %d)", jd.getLastError()); return false; }
   return true;
 }
 
 static volatile uint32_t firstReq = 0;                    // millis der Anforderung, für "erstes Bild nach"
-static volatile uint32_t stFetch = 0, stDec = 0, stBytes = 0, stFirst = 0;
+static volatile uint32_t stFetch = 0, stDec = 0, stBytes = 0, stFirst = 0, stTtfb = 0, stImgs = 0, stNew = 0;
 static volatile int stW = 0, stH = 0;
-static uint32_t stFrames = 0, stSince = 0;
-static char stText[96] = "";
+static volatile uint32_t stFps10 = 0;
+static uint32_t lastPubMs = 0, avgDt = 0;
+static char stText[180] = "";
 
 // Kennzahlen des letzten Bildes für die Einstellungen: Größe, Abruf- und Dekodierzeit, Bilder pro Sekunde
+// Rohe Antwort der Bewegungsabfrage (nur für /api/door)
+const char *door_raw() { return rawText; }
+
 const char *door_stats() {
   if (!stBytes) strcpy(stText, "noch kein Bild geholt");
-  else snprintf(stText, sizeof stText, "%dx%d, %u KB, Abruf %u ms, Dekodieren %u ms, erstes Bild nach %u ms", stW, stH, (unsigned)(stBytes / 1024), (unsigned)stFetch, (unsigned)stDec, (unsigned)stFirst);
-  snprintf(outText, sizeof outText, "%s\nAntwort: %s", stText, rawText);
-  return outText;
+  else snprintf(stText, sizeof stText, "%dx%d, %u KB, Abruf %u ms (Kamera %u), Dekod. %u ms, %u.%u fps, 1. Bild %u ms, neu %u/%u", stW, stH, (unsigned)(stBytes / 1024), (unsigned)stFetch, (unsigned)stTtfb, (unsigned)stDec, (unsigned)(stFps10 / 10), (unsigned)(stFps10 % 10), (unsigned)stFirst, (unsigned)stNew, (unsigned)stImgs);
+  return stText;
 }
 
-static bool grab_frame(int wr) {
+// Holt ein JPEG in jpg[fi] und übergibt es dem Dekodier-Task (wartet, falls der noch am vorigen Bild arbeitet).
+static bool grab_frame(int fi) {
   String url = cfg.durl.length() ? cfg.durl : (token.length() || login()) ? api("Snap", (String("&snapType=sub&width=640&height=480&rs=") + String((uint32_t)esp_random(), HEX)).c_str()) : String();
   if (!url.length()) return false;
   const uint32_t t0 = millis();
-  const int n = fetch(url, jpg, JPG_MAX);
+  const int n = fetch(url, jpg[fi], JPG_MAX, nullptr, &stTtfb);
   const uint32_t t1 = millis();
-  if (n < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) {
+  if (n < 4 || jpg[fi][0] != 0xFF || jpg[fi][1] != 0xD8) {
     if (n >= 0) {
-      if (n < JPG_MAX) jpg[n] = 0;
-      const String rc = json_val((const char *)jpg, "rspCode");
+      if (n < (int)JPG_MAX) jpg[fi][n] = 0;
+      const String rc = json_val((const char *)jpg[fi], "rspCode");
       if (rc == "-6" || rc == "-5") token = "";
-      set_error("Bild", (const char *)jpg);
+      set_error("Bild", (const char *)jpg[fi]);
     }
     return false;
   }
-  int w, h;
-  if (!decode(n, buf[wr], &w, &h)) return false;
-  stFetch = t1 - t0; stDec = millis() - t1; stBytes = n; stW = w; stH = h;
-  if (seq == 0) stFirst = millis() - firstReq;
-  pubW = w; pubH = h; pubIdx = wr;
-  seq = seq + 1;
+  stFetch = t1 - t0; stBytes = n;
+  stImgs = stImgs + 1;
+  if (lastFresh) stNew = stNew + 1;
+  while (decBusy && want) vTaskDelay(1);
+  jpgLen[fi] = n;
+  job = fi;
+  __sync_synchronize();
+  decBusy = true;
   return true;
 }
 
+// Läuft im eigenen Task: nimmt übergebene JPEGs, dekodiert sie und veröffentlicht das Bild.
+static void decode_task(void *) {
+  for (;;) {
+    if (!decBusy) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+    __sync_synchronize();
+    const int fi = job;
+    const uint32_t t1 = millis();
+    int wr = -1;
+    for (int i = 0; i < nbuf; i++) if (i != pubIdx && (nbuf < 3 || i != prevIdx)) { wr = i; break; }
+    int w = 0, h = 0;
+    if (wr >= 0 && decode(jpg[fi], jpgLen[fi], buf[wr], &w, &h)) {
+      stDec = millis() - t1; stW = w; stH = h;
+      if (seq == 0) stFirst = millis() - firstReq;
+      prevIdx = pubIdx;
+      pubW = w; pubH = h; pubIdx = wr;
+      seq = seq + 1;
+      const uint32_t now = millis();
+      if (seq > 1 && now > lastPubMs) {            // gleitender Mittelwert der Abstände zwischen zwei Bildern (die Anlaufzeit zählt nicht mit)
+        const uint32_t dt = now - lastPubMs;
+        avgDt = avgDt ? (avgDt * 7 + dt * 3) / 10 : dt;
+        stFps10 = 10000u / avgDt;
+      }
+      if (DEBUG_LOG) Serial.printf("Bild %u: %dx%d %u B, Abruf %u (Kamera %u), Dekodieren %u ms, Heap %u, PSRAM %u\n", (unsigned)seq, w, h, (unsigned)jpgLen[fi], (unsigned)stFetch, (unsigned)stTtfb, (unsigned)stDec, (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
+      lastPubMs = now;
+    }
+    decBusy = false;
+  }
+}
+
 static bool alloc_buffers() {
-  if (jpg && buf[0] && buf[1] && pool) return true;
-  if (!jpg) jpg = (uint8_t *)heap_caps_malloc(JPG_MAX, MALLOC_CAP_SPIRAM);
-  for (int i = 0; i < 2; i++) if (!buf[i]) buf[i] = (uint16_t *)heap_caps_malloc((size_t)SCREEN_W * SCREEN_H * 2, MALLOC_CAP_SPIRAM);
-  if (!pool) pool = heap_caps_malloc(POOL, MALLOC_CAP_INTERNAL);
-  const bool ok = jpg && buf[0] && buf[1] && pool;
+  if (nbuf >= 2 && jpg[0] && jpg[1]) return true;
+  for (int i = 0; i < 2; i++) if (!jpg[i]) jpg[i] = (uint8_t *)heap_caps_malloc(JPG_MAX, MALLOC_CAP_SPIRAM);
+  for (int i = 0; i < 3; i++) if (!buf[i]) buf[i] = (uint16_t *)heap_caps_malloc((size_t)SCREEN_W * SCREEN_H * 2, MALLOC_CAP_SPIRAM);   // der dritte ist optional
+  nbuf = buf[0] && buf[1] ? (buf[2] ? 3 : 2) : 0;
+  const bool ok = jpg[0] && jpg[1] && nbuf >= 2;
   if (!ok) set_status("zu wenig Speicher");
   return ok;
+}
+
+// Neue Anzeige beginnen: wartet auf den Dekodier-Task und setzt die Zähler zurück.
+static void start_session(uint32_t now) {
+  while (decBusy) vTaskDelay(1);
+  firstReq = now; want = true; seq = 0; pubIdx = -1; prevIdx = -1; lastPubMs = 0; avgDt = 0; stFps10 = 0; stImgs = 0; stNew = 0;
 }
 
 static void task(void *) {
   uint32_t lastPoll = 0, start = 0, lastMotion = 0, noFrameSince = 0;
   bool armed = true;                          // erst wieder auslösen, wenn die Bewegung einmal aufgehört hat
-  int wr = 0;
+  int fi = 0;
   for (;;) {
     if (!cfg.door || !cfg.dhost.length() || net_setup() || !net_wifi_ok()) {
       want = false;
@@ -289,9 +334,10 @@ static void task(void *) {
     if (dismissReq) { dismissReq = false; want = false; armed = false; }
     if (testReq) {
       testReq = false;
-      if (alloc_buffers()) { firstReq = now; want = true; start = lastMotion = now; noFrameSince = now; seq = 0; pubIdx = -1; endAt = now + cfg.dsecs * 1000u; }
+      if (alloc_buffers()) { start_session(now); start = lastMotion = now; noFrameSince = now; endAt = now + cfg.dsecs * 1000u; }
     }
-    if (now - lastPoll >= (want ? 3000u : 1000u)) {
+    const bool farFromEnd = want && (int32_t)(endAt - now) > 6000;   // Ende noch weit weg: seltener fragen, jede Abfrage kostet ein Bild
+    if (now - lastPoll >= (want ? (farFromEnd ? 6000u : 3000u) : 1000u)) {
       lastPoll = now;
       const int m = poll_motion();
       if (m == 0) armed = true;
@@ -308,7 +354,7 @@ static void task(void *) {
           lastMotionT = t;
         }
         if (!want && armed && alloc_buffers()) {
-          firstReq = millis(); want = true; start = lastMotion; noFrameSince = lastMotion; seq = 0; pubIdx = -1;
+          start_session(millis()); start = lastMotion; noFrameSince = lastMotion;
         }
         if (want) endAt = lastMotion + cfg.dsecs * 1000u;
       }
@@ -319,7 +365,7 @@ static void task(void *) {
       if (timeUp || capped || noFrame) {
         want = false;
         if (capped || noFrame) armed = false;
-      } else if (grab_frame(wr)) { wr ^= 1; noFrameSince = millis(); }
+      } else if (grab_frame(fi)) { fi ^= 1; noFrameSince = millis(); }
       else vTaskDelay(pdMS_TO_TICKS(300));
     } else vTaskDelay(pdMS_TO_TICKS(100));
   }
@@ -330,5 +376,8 @@ void door_begin() {
   p.begin("doorbell", true);
   lastMotionT = (time_t)p.getULong("dLast", 0);       // die letzte Bewegung übersteht einen Neustart
   p.end();
-  xTaskCreatePinnedToCore(task, "door", 8192, nullptr, 1, nullptr, 1);   // Kern 1 wie loop(); das Zeichnen läuft auf Kern 0
+  xTaskCreatePinnedToCore(task, "door", 8192, nullptr, 1, nullptr, 1);
+  // Höhere Priorität als der Abruf-Task: der wartet in einer Schleife auf die Kamera (HTTPClient) und würde dem Dekodieren sonst
+// bei gleicher Priorität Rechenzeit wegnehmen (Dekodieren dauerte ~400 ms, egal mit welchem Dekoder).
+  xTaskCreatePinnedToCore(decode_task, "doordec", 12288, nullptr, 3, nullptr, 1);   // Kern 1 wie loop(); das Zeichnen läuft auf Kern 0
 }

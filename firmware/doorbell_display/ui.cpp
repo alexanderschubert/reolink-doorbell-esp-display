@@ -1,3 +1,4 @@
+#include <esp_heap_caps.h>
 #include "ui.h"
 
 #include <time.h>
@@ -20,9 +21,13 @@ static const char *PAGE_ICON[2] = {IC_HOUSE, IC_GEAR};
 static lv_obj_t *page[2];
 static lv_obj_t *navIcon[2], *navText[2];
 
-// Startseite: große Uhr, zwei Status-Chips (Schloss, Türspion) und drei runde Tasten
-static lv_obj_t *clockL, *dateL, *pillN, *pillD, *doorIcon, *doorL, *nukiIcon, *nukiState, *nukiNote;
-static lv_obj_t *btnLock, *btnLive, *btnUnlock, *modal, *modalTitle;
+// Startseite: Uhr, darunter je eine Karte für Schloss und Türspion mit Gerätebild
+static lv_obj_t *clockL, *dateL, *cardN, *cardD, *doorIcon, *doorL, *nukiIcon, *nukiState, *nukiNote;
+static lv_obj_t *btnLock, *btnUnlock, *modal, *modalTitle;
+
+static uint8_t *devBuf[DEV_SLOTS] = {nullptr, nullptr};
+static lv_img_dsc_t devDsc[DEV_SLOTS];
+static lv_obj_t *devImg[DEV_SLOTS], *devGlyph[DEV_SLOTS];
 
 static int curPage = 0;
 static void refresh_page(int i);
@@ -49,37 +54,62 @@ static void unlock_ask_cb(lv_event_t *) { modalSince = millis(); lv_obj_clear_fl
 static void cancel_cb(lv_event_t *) { lv_obj_add_flag(modal, LV_OBJ_FLAG_HIDDEN); }
 static void unlock_go_cb(lv_event_t *) { lv_obj_add_flag(modal, LV_OBJ_FLAG_HIDDEN); nuki_action(true); lv_label_set_text(nukiNote, "Aufschließen wird gesendet …"); }
 
-// Runde Taste: Symbol oben, darunter die Beschriftung
-static lv_obj_t *round_btn(lv_obj_t *p, int x, int y, const char *glyph, const char *text, uint32_t color, lv_event_cb_t cb) {
-  const int d = 92;
-  lv_obj_t *b = ui_button(p, x, y, d, d, "", color, cb, nullptr);
-  lv_obj_clear_flag(lv_obj_get_child(b, 0), LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_t *i = ui_icon_w(b, fi28, C_TEXT, glyph, 0, 16, d - 4);
-  lv_obj_clear_flag(i, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_t *t = ui_label_w(b, f14, C_TEXT, text, 0, 58, d - 4, LV_TEXT_ALIGN_CENTER);
-  lv_obj_clear_flag(t, LV_OBJ_FLAG_CLICKABLE);
-  return b;
+// Gerätebilder (neu) laden; ohne Bild steht ein großes Symbol an der Stelle
+static void dev_apply() {
+  for (int i = 0; i < DEV_SLOTS; i++) {
+    if (dev_has(i) && !devBuf[i]) devBuf[i] = (uint8_t *)heap_caps_malloc(DEV_BYTES, MALLOC_CAP_SPIRAM);
+    const bool ok = devBuf[i] && dev_read(i, devBuf[i]);
+    if (ok) {
+      devDsc[i].header.cf = LV_IMG_CF_TRUE_COLOR_ALPHA;
+      devDsc[i].header.w = DEV_W;
+      devDsc[i].header.h = DEV_H;
+      devDsc[i].data_size = DEV_BYTES;
+      devDsc[i].data = devBuf[i];
+      lv_img_cache_invalidate_src(&devDsc[i]);
+      lv_img_set_src(devImg[i], &devDsc[i]);
+      lv_obj_invalidate(devImg[i]);
+      lv_obj_clear_flag(devImg[i], LV_OBJ_FLAG_HIDDEN);
+      lv_obj_add_flag(devGlyph[i], LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(devImg[i], LV_OBJ_FLAG_HIDDEN);
+      lv_obj_clear_flag(devGlyph[i], LV_OBJ_FLAG_HIDDEN);
+    }
+  }
 }
 
-// Status-Chip: Symbol und eine Zeile Text
-static lv_obj_t *pill(lv_obj_t *p, int x, lv_obj_t **icon, lv_obj_t **text) {
-  lv_obj_t *c = ui_glass(p, x, 186, 370, 48, 24);
-  *icon = ui_icon(c, fi20, C_DM, IC_BELL, 18, 12);
-  *text = ui_label_w(c, f16, C_TEXT, " ", 54, 11, 300, LV_TEXT_ALIGN_LEFT);
-  lv_label_set_long_mode(*text, LV_LABEL_LONG_DOT);
-  lv_obj_set_height(*text, 24);
+// Karte mit Gerätebild links; rechts Zustand, Hinweis und Tasten
+static lv_obj_t *dev_card(lv_obj_t *p, int x, int dev, const char *glyph) {
+  lv_obj_t *c = ui_glass(p, x, 128, 370, 280, 20);
+  devImg[dev] = lv_img_create(c);
+  lv_obj_set_pos(devImg[dev], 12, 18);
+  devGlyph[dev] = ui_icon_w(c, fi28, C_DM, glyph, 12, 124, DEV_W);
   return c;
 }
 
+// Zeile mit Zeilenumbruch in der rechten Kartenhälfte
+static lv_obj_t *card_text(lv_obj_t *c, const lv_font_t *font, uint32_t color, int y, int h) {
+  lv_obj_t *l = ui_label_w(c, font, color, " ", 174, y, 184, LV_TEXT_ALIGN_LEFT);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  lv_obj_set_height(l, h);
+  return l;
+}
+
 static void build_start(lv_obj_t *p) {
-  clockL = ui_label_w(p, fHome, C_TEXT, "--:--", 0, -4, SCREEN_W, LV_TEXT_ALIGN_CENTER);
-  dateL = ui_label_w(p, f28, C_MU, " ", 0, 128, SCREEN_W, LV_TEXT_ALIGN_CENTER);
-  pillN = pill(p, 20, &nukiIcon, &nukiState);
-  pillD = pill(p, 410, &doorIcon, &doorL);
-  btnLock = round_btn(p, 204, 256, IC_LOCK, "Zu", C_OK, lock_cb);
-  btnLive = round_btn(p, 354, 256, IC_VIDEO, "Live", C_ACC, show_cb);
-  btnUnlock = round_btn(p, 504, 256, IC_LOCK_OPEN, "Auf", C_WARM, unlock_ask_cb);
-  nukiNote = ui_label_w(p, f14, C_DM, " ", 0, 366, SCREEN_W, LV_TEXT_ALIGN_CENTER);
+  clockL = ui_label_w(p, fClock, C_TEXT, "--:--", 0, 0, SCREEN_W, LV_TEXT_ALIGN_CENTER);
+  dateL = ui_label_w(p, f20, C_MU, " ", 0, 88, SCREEN_W, LV_TEXT_ALIGN_CENTER);
+
+  cardN = dev_card(p, 20, 0, IC_LOCK);
+  nukiIcon = ui_icon(cardN, fi28, C_DM, IC_LOCK, 174, 16);
+  nukiState = card_text(cardN, f20, C_TEXT, 52, 52);
+  nukiNote = card_text(cardN, f14, C_DM, 106, 38);
+  btnUnlock = ui_button_i(cardN, 174, 150, 182, 52, IC_LOCK_OPEN, "Aufschließen", C_WARM, unlock_ask_cb, nullptr);
+  btnLock = ui_button_i(cardN, 174, 212, 182, 52, IC_LOCK, "Zuschließen", C_OK, lock_cb, nullptr);
+
+  cardD = dev_card(p, 410, 1, IC_BELL);
+  doorIcon = ui_icon(cardD, fi28, C_DM, IC_BELL, 174, 16);
+  doorL = card_text(cardD, f20, C_TEXT, 52, 150);
+  ui_button_i(cardD, 174, 212, 182, 52, IC_VIDEO, "Live-Bild", C_ACC, show_cb, nullptr);
+  dev_apply();
 
   // Rückfrage zum Aufschließen: gedrückt halten, damit nichts aus Versehen aufgeht
   modal = ui_plain(lv_layer_top(), 0, 0, SCREEN_W, SCREEN_H);
@@ -249,7 +279,7 @@ void ui_tick() {
     lv_label_set_text(dateL, net_wifi_ok() ? "Uhrzeit wird geholt …" : "Suche das WLAN …");
   }
   if (!rebuildPending && ui_theme_light_wanted() != th.light) ui_theme_changed();   // Automatik: Wechsel zwischen hell und dunkel
-  if (bgDirty || imgRevision != bgRev) { bgRev = imgRevision; bg_apply(); }
+  if (bgDirty || imgRevision != bgRev) { bgRev = imgRevision; bg_apply(); dev_apply(); }
   ui_saver_tick();
   ui_night_tick();
   page_tick();
@@ -279,13 +309,13 @@ static void refresh_nuki() {
   const bool on = cfg.nuki;
   const NukiInfo n = nuki_get();
   const bool ctl = on && cfg.nctl && cfg.ntoken.length() && n.valid;
-  // Anordnung: ohne Schloss steht der Türspion-Chip in der Mitte, ohne Bedienung bleibt nur "Live"
-  if (on) lv_obj_clear_flag(pillN, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(pillN, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_set_x(pillD, on ? 410 : 215);
+  // Anordnung: ohne Schloss steht die Türspion-Karte in der Mitte
+  if (on) lv_obj_clear_flag(cardN, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(cardN, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_set_x(cardD, on ? 410 : 215);
   if (ctl) { lv_obj_clear_flag(btnLock, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(btnUnlock, LV_OBJ_FLAG_HIDDEN); }
   else { lv_obj_add_flag(btnLock, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(btnUnlock, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(modal, LV_OBJ_FLAG_HIDDEN); }
   if (!lv_obj_has_flag(modal, LV_OBJ_FLAG_HIDDEN) && millis() - modalSince > 15000) lv_obj_add_flag(modal, LV_OBJ_FLAG_HIDDEN);   // Rückfrage nach 15 s von selbst weg
-  if (!on) { lv_label_set_text(nukiNote, " "); return; }
+  if (!on) return;
   lv_obj_set_style_text_color(nukiState, lv_color_hex(C_TEXT), 0);
   if (!cfg.ntoken.length()) {
     lv_label_set_text(nukiState, "Schloss: Token fehlt");
@@ -300,20 +330,15 @@ static void refresh_nuki() {
     return;
   }
   const bool locked = n.state == 1, bad = n.state == 254 || n.state == 0;
-  snprintf(b, sizeof b, "%s · %s", n.name[0] ? n.name : "Schloss", nuki_state_text(n.state));
-  lv_label_set_text(nukiState, b);
+  lv_label_set_text(nukiState, nuki_state_text(n.state));
   lv_label_set_text(nukiIcon, locked ? IC_LOCK : IC_LOCK_OPEN);
   lv_obj_set_style_text_color(nukiIcon, lv_color_hex(bad ? C_HOT : locked ? C_OK : C_WARM), 0);
   lv_obj_set_style_text_color(nukiState, lv_color_hex(bad ? C_HOT : C_TEXT), 0);
-  // Unterzeile: Rückmeldung eines Befehls, sonst Tür, Batterie und Alter der Daten
-  const uint32_t age = (millis() - n.at) / 1000;
+  // Unterzeile: Rückmeldung eines Befehls oder Fehler, sonst der Batteriestand
   if (n.msg[0] && millis() - n.msgAt < 12000) snprintf(b, sizeof b, "%s", n.msg);
   else if (n.err[0]) snprintf(b, sizeof b, "%s", n.err);
-  else {
-    const char *door = n.door == 2 ? "Tür geschlossen" : n.door == 3 ? "Tür offen" : "kein Türsensor";
-    if (n.battery >= 0) snprintf(b, sizeof b, "%s · Batterie %d %%%s · Stand vor %u s", door, n.battery, n.critical ? " (schwach!)" : "", (unsigned)age);
-    else snprintf(b, sizeof b, "%s · Stand vor %u s", door, (unsigned)age);
-  }
+  else if (n.battery >= 0) snprintf(b, sizeof b, "Batterie %d %%%s", n.battery, n.critical ? " (schwach!)" : "");
+  else b[0] = 0;
   lv_label_set_text(nukiNote, b);
 }
 
