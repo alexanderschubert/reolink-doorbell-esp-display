@@ -37,7 +37,7 @@ static void show_page(int i) {
   for (int p = 0; p < 2; p++) {
     if (p == i) lv_obj_clear_flag(page[p], LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(page[p], LV_OBJ_FLAG_HIDDEN);
-    const uint32_t c = p == i ? C_ACC : C_MU;
+    const uint32_t c = p == i ? C_ACC : C_TEXT;
     lv_obj_set_style_text_color(navIcon[p], lv_color_hex(c), 0);
     lv_obj_set_style_text_color(navText[p], lv_color_hex(c), 0);
   }
@@ -80,6 +80,8 @@ static void dev_apply() {
 // Karte mit Gerätebild links; rechts Zustand, Hinweis und Tasten
 static lv_obj_t *dev_card(lv_obj_t *p, int x, int dev, const char *glyph) {
   lv_obj_t *c = ui_glass(p, x, 128, 370, 280, 20);
+  lv_obj_set_style_bg_color(c, lv_color_hex(th.bg), 0);   // dichter Grund, damit Text auch über hellen Hintergrundbildern lesbar ist
+  lv_obj_set_style_bg_opa(c, 175, 0);
   devImg[dev] = lv_img_create(c);
   lv_obj_set_pos(devImg[dev], 12, 18);
   devGlyph[dev] = ui_icon_w(c, fi28, C_DM, glyph, 12, 124, DEV_W);
@@ -101,14 +103,14 @@ static void build_start(lv_obj_t *p) {
   cardN = dev_card(p, 20, 0, IC_LOCK);
   nukiIcon = ui_icon(cardN, fi28, C_DM, IC_LOCK, 174, 16);
   nukiState = card_text(cardN, f20, C_TEXT, 52, 52);
-  nukiNote = card_text(cardN, f14, C_DM, 106, 38);
+  nukiNote = card_text(cardN, f16, C_MU, 106, 38);
   btnUnlock = ui_button_i(cardN, 174, 150, 182, 52, IC_LOCK_OPEN, "Aufschließen", C_WARM, unlock_ask_cb, nullptr);
   btnLock = ui_button_i(cardN, 174, 212, 182, 52, IC_LOCK, "Zuschließen", C_OK, lock_cb, nullptr);
 
   cardD = dev_card(p, 410, 1, IC_BELL);
   doorIcon = ui_icon(cardD, fi28, C_DM, IC_BELL, 174, 16);
   doorL = card_text(cardD, f20, C_TEXT, 52, 150);
-  doorAgo = card_text(cardD, f14, C_DM, 106, 38);
+  doorAgo = card_text(cardD, f16, C_MU, 106, 38);
   ui_button_i(cardD, 174, 212, 182, 52, IC_VIDEO, "Live-Bild", C_ACC, show_cb, nullptr);
   dev_apply();
 
@@ -208,7 +210,7 @@ static void build_all() {
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(b, nav_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     navIcon[i] = ui_icon_w(b, fi20, C_DM, PAGE_ICON[i], 0, 6, 400);
-    navText[i] = ui_label_w(b, f12, C_DM, PAGE_NAME[i], 0, 33, 400, LV_TEXT_ALIGN_CENTER);
+    navText[i] = ui_label_w(b, f14, C_DM, PAGE_NAME[i], 0, 33, 400, LV_TEXT_ALIGN_CENTER);
   }
   ui_saver_init(scr);
   ui_night_init(scr);
