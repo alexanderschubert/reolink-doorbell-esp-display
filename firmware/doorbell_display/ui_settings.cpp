@@ -249,7 +249,7 @@ void page_settings_build(lv_obj_t *p) {
 
   // Nuki-Schloss
   y = 88;
-  lv_obj_t *ck = row_card(grp[5], y, IC_LOCK, "Schloss auf der Startseite", "Zeigt Zustand, Tür und Batterie deines Nuki-Schlosses");
+  lv_obj_t *ck = row_card(grp[5], y, IC_LOCK, "Schloss auf der Startseite", "Zeigt Zustand und Batterie deines Nuki-Schlosses");
   swNuki = toggle(ck, 3, cfg.nuki); y += dy;
   lv_obj_t *ct = row_card(grp[5], y, IC_LOCK_OPEN, "Schloss bedienen", "Auf- und Zuschließen am Display; Aufschließen nur mit Gedrückthalten");
   swNukiCtl = toggle(ct, 4, cfg.nctl); y += dy;

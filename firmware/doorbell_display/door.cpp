@@ -40,6 +40,7 @@ static volatile time_t lastMotionT = 0;
 static WiFiClient plain;
 static WiFiClientSecure secure;              // der Türspion hat ein selbst signiertes Zertifikat: nicht geprüft (Heimnetz)
 static HTTPClient http;
+static bool lastFresh = false;               // der letzte Abruf brauchte eine neue Verbindung
 
 static void set_status(const char *fmt, ...) {
   va_list a;
@@ -109,6 +110,7 @@ static int fetch(const String &url, uint8_t *dst, size_t cap, const char *post =
   const bool tls = url.startsWith("https");
   if (tls) secure.setInsecure();
   WiFiClient &cl = tls ? (WiFiClient &)secure : plain;
+  lastFresh = !cl.connected();
   http.setReuse(true);
   http.setConnectTimeout(4000);
   http.setTimeout(4000);
@@ -229,11 +231,11 @@ static bool decode(const uint8_t *data, size_t n, uint16_t *out, int *w, int *h)
 }
 
 static volatile uint32_t firstReq = 0;                    // millis der Anforderung, für "erstes Bild nach"
-static volatile uint32_t stFetch = 0, stDec = 0, stBytes = 0, stFirst = 0, stTtfb = 0;
+static volatile uint32_t stFetch = 0, stDec = 0, stBytes = 0, stFirst = 0, stTtfb = 0, stImgs = 0, stNew = 0;
 static volatile int stW = 0, stH = 0;
 static volatile uint32_t stFps10 = 0;
 static uint32_t lastPubMs = 0, avgDt = 0;
-static char stText[140] = "";
+static char stText[180] = "";
 
 // Kennzahlen des letzten Bildes für die Einstellungen: Größe, Abruf- und Dekodierzeit, Bilder pro Sekunde
 // Rohe Antwort der Bewegungsabfrage (nur für /api/door)
@@ -241,7 +243,7 @@ const char *door_raw() { return rawText; }
 
 const char *door_stats() {
   if (!stBytes) strcpy(stText, "noch kein Bild geholt");
-  else snprintf(stText, sizeof stText, "%dx%d, %u KB, Abruf %u ms (Kamera %u), Dekodieren %u ms, %u.%u fps, erstes Bild nach %u ms", stW, stH, (unsigned)(stBytes / 1024), (unsigned)stFetch, (unsigned)stTtfb, (unsigned)stDec, (unsigned)(stFps10 / 10), (unsigned)(stFps10 % 10), (unsigned)stFirst);
+  else snprintf(stText, sizeof stText, "%dx%d, %u KB, Abruf %u ms (Kamera %u), Dekod. %u ms, %u.%u fps, 1. Bild %u ms, neu %u/%u", stW, stH, (unsigned)(stBytes / 1024), (unsigned)stFetch, (unsigned)stTtfb, (unsigned)stDec, (unsigned)(stFps10 / 10), (unsigned)(stFps10 % 10), (unsigned)stFirst, (unsigned)stNew, (unsigned)stImgs);
   return stText;
 }
 
@@ -262,6 +264,8 @@ static bool grab_frame(int fi) {
     return false;
   }
   stFetch = t1 - t0; stBytes = n;
+  stImgs = stImgs + 1;
+  if (lastFresh) stNew = stNew + 1;
   while (decBusy && want) vTaskDelay(1);
   jpgLen[fi] = n;
   job = fi;
@@ -312,7 +316,7 @@ static bool alloc_buffers() {
 // Neue Anzeige beginnen: wartet auf den Dekodier-Task und setzt die Zähler zurück.
 static void start_session(uint32_t now) {
   while (decBusy) vTaskDelay(1);
-  firstReq = now; want = true; seq = 0; pubIdx = -1; prevIdx = -1; lastPubMs = 0; avgDt = 0; stFps10 = 0;
+  firstReq = now; want = true; seq = 0; pubIdx = -1; prevIdx = -1; lastPubMs = 0; avgDt = 0; stFps10 = 0; stImgs = 0; stNew = 0;
 }
 
 static void task(void *) {

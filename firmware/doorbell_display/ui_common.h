@@ -71,6 +71,13 @@ void ui_theme_changed();                    // Theme oder Auto-Wahl hat sich ge�
 void ui_bg_changed();                       // Hintergrundbild oder Abdunklung ge채ndert
 bool ui_theme_light_wanted();
 
+// Ger채tebilder der Startseite (0 Schloss, 1 T체rklingel): mit Transparenz (RGB565 + Alpha), 체ber die Webseite hochgeladen
+#define DEV_SLOTS 2
+#define DEV_W 150
+#define DEV_H 240
+#define DEV_BYTES (DEV_W * DEV_H * 3)
+bool dev_has(int dev);
+bool dev_read(int dev, uint8_t *buf);       // liest DEV_BYTES nach buf
 // Bilder im Flash (images.cpp): 800x480, RGB565, bis zu acht Pl채tze; Hochladen 체ber die Webseite des Displays
 #define IMG_SLOTS 8
 #define IMG_BYTES (SCREEN_W * SCREEN_H * 2)
